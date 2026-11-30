@@ -7,6 +7,7 @@ import {
   CircleCheck,
   Copy,
   Crown,
+  Download,
   Hourglass,
   UserRound,
 } from "lucide-react";
@@ -151,6 +152,7 @@ export function Lobby({ ctx, onCopyLink }: { ctx: GameContext; onCopyLink: () =>
                           : "모두 준비됐어요"}
                   </p>
                 </div>
+                <AssetStatus ctx={ctx} />
                 <button
                   type="button"
                   onClick={() => ctx.send("player:ready", { ready: !me?.ready })}
@@ -180,6 +182,37 @@ export function Lobby({ ctx, onCopyLink }: { ctx: GameContext; onCopyLink: () =>
         </div>
         <CaseFile ctx={ctx} />
       </div>
+    </div>
+  );
+}
+
+/** 이 기기의 리소스 사전 캐싱 진행 상황. 다 받기 전에도 준비·시작은 막지 않는다 */
+function AssetStatus({ ctx }: { ctx: GameContext }) {
+  const p = ctx.assets;
+  if (!p || p.total === 0) return null;
+  const finished = p.done + p.failed;
+  const complete = finished >= p.total;
+  const percent = Math.round((p.done / p.total) * 100);
+  return (
+    <div className="space-y-1.5" role="status" aria-live="polite">
+      <div className="flex items-center justify-between text-xs text-muted-foreground">
+        <span className="inline-flex items-center gap-1.5">
+          <Download size={12} aria-hidden />
+          {complete ? "사건 자료를 모두 받았어요" : "사건 자료를 미리 받는 중이에요"}
+        </span>
+        <span className="font-mono">{percent}%</span>
+      </div>
+      <div className="h-1 overflow-hidden rounded-full bg-[var(--ink-600)]">
+        <div
+          className="h-full rounded-full bg-primary transition-[width] duration-300"
+          style={{ width: `${percent}%` }}
+        />
+      </div>
+      {p.limited && (
+        <p className="text-xs text-muted-foreground">
+          데이터 절약 중이라 나머지 자료는 필요할 때 받아요
+        </p>
+      )}
     </div>
   );
 }

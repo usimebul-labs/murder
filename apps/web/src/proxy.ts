@@ -36,5 +36,8 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|api/|auth/|favicon.ico|manifest.webmanifest).*)"],
+  // 정적 리소스(시나리오·테마 파일, Service Worker)는 세션 확인 없이 바로 보낸다
+  matcher: [
+    "/((?!_next/static|_next/image|api/|auth/|favicon.ico|manifest.webmanifest|sw.js|scenarios/|themes/).*)",
+  ],
 };

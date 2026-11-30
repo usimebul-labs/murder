@@ -1,6 +1,7 @@
 import type {
   CharacterScript,
   ClueCategory,
+  MediaAssetRef,
   Objective,
   PhaseKind,
   PublicScenario,
@@ -103,6 +104,8 @@ export interface ClientMessages {
   /** 목표 결산: 판정단 목표에 대한 다른 참가자의 판정 */
   "jury:vote": { characterId: string; objectiveId: string; achieved: boolean };
   "voice:token": Record<string, never>;
+  /** 페이즈를 멈춘 영상(GameState.hold)을 다 봤거나 건너뛰었다. 전원이 보내면 페이즈 타이머가 바로 시작된다 */
+  "media:done": { cueId: string };
 }
 
 /** 캐릭터를 맡은 플레이어에게만 보내는 목표 (판정 조건은 빼고 문구만) */
@@ -129,8 +132,26 @@ export interface ServerMessages {
   /** 밀담 초대를 받았다 (초대받은 사람에게만) */
   "whisper:invited": { whisperId: string; fromCharacterId: string };
   "phase:changed": { phaseId: string; kind: PhaseKind; endsAt: number | null };
+  /**
+   * 효과음·영상 큐 (받을 사람에게만). BGM·환경음·페이즈를 멈춘 영상은 메시지가 아니라
+   * GameState의 bgm·ambience·hold로 동기화한다 (재접속해도 이어서 재생)
+   */
+  "media:cue": MediaCueMessage;
+  /** 곧 쓸 미디어를 미리 받아 두라는 신호 (결말이 정해졌을 때 그 결말의 미디어) */
+  "media:prefetch": { assets: MediaAssetRef[] };
   error: { code: ErrorCode; message: string };
 }
+
+export type MediaCueMessage =
+  | { cueId: string; kind: "sfx"; asset: MediaAssetRef; startedAt: number }
+  | {
+      cueId: string;
+      kind: "video";
+      asset: MediaAssetRef;
+      display: "fullscreen" | "panel";
+      skippable: boolean;
+      startedAt: number;
+    };
 
 /** 내용을 볼 수 있는 단서 (가진 사람 또는 공개된 단서) */
 export interface ClueView {

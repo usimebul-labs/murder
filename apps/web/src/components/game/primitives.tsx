@@ -13,13 +13,17 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { createContext, type ReactNode, useContext, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { assetUrl } from "@/lib/preload/asset-url";
 import type { CharacterInfo, ClueCardInfo, ClueInfo } from "./types";
 import type { Toast } from "./use-game";
 
 /** 시나리오 이미지 키 → 정적 경로. 데모 이미지는 public/scenarios 아래에 둔다 */
-export const asset = (key?: string) => (key ? `/${key}` : undefined);
+export const asset = (key?: string) => (key ? assetUrl(key) : undefined);
+
+/** 모든 화면의 상단 바 오른쪽 끝에 붙는 요소 (소리 조절) */
+export const TopBarExtra = createContext<ReactNode>(null);
 
 export const CATEGORY: Record<ClueCategory, { label: string; icon: LucideIcon }> = {
   physical: { label: "물증", icon: Fingerprint },
@@ -130,6 +134,7 @@ export function TopBar({
   tone?: string;
   right?: ReactNode;
 }) {
+  const extra = useContext(TopBarExtra);
   return (
     <header className="sticky top-0 z-30 flex h-14 flex-none items-center justify-between gap-3 border-b border-border bg-[color-mix(in_oklch,var(--background)_92%,transparent)] px-4 backdrop-blur-[6px]">
       <div className="flex min-w-0 flex-col gap-[3px]">
@@ -141,7 +146,10 @@ export function TopBar({
         </span>
         <span className="truncate font-serif text-[15px] font-bold leading-tight">{title}</span>
       </div>
-      <div className="flex flex-none items-center gap-2">{right}</div>
+      <div className="flex flex-none items-center gap-2">
+        {right}
+        {extra}
+      </div>
     </header>
   );
 }

@@ -2,8 +2,10 @@
 
 import { cn } from "@mm/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useAssetPreload } from "@/lib/preload/use-asset-preload";
+import { MediaProvider, SoundControl } from "./media";
 import { hasNotes, NotesDock } from "./notes";
-import { btn, Eyebrow, Toasts } from "./primitives";
+import { btn, Eyebrow, Toasts, TopBarExtra } from "./primitives";
 import { Reading } from "./screens/dossier";
 import { Ending, FinalVote, Objectives } from "./screens/finale";
 import { CharacterSelect, Prologue } from "./screens/intro";
@@ -21,6 +23,15 @@ export function GameRoom({
 }) {
   const game = useGame(scenarioVersionId, roomId);
   const { room, state } = game;
+  const preload = useAssetPreload(
+    scenarioVersionId,
+    game.scenario,
+    state?.phaseIndex ?? -1,
+    state?.status,
+  );
+  const { onMediaPrefetch } = game;
+  const { prefetch } = preload;
+  useEffect(() => onMediaPrefetch((m) => prefetch(m.assets)), [onMediaPrefetch, prefetch]);
 
   const ctx = useMemo<GameContext | null>(() => {
     if (!room || !state) return null;
@@ -33,6 +44,7 @@ export function GameRoom({
       scenario: game.scenario,
       script: game.script,
       chat: game.chat,
+      assets: preload.progress,
       me,
       myCharacterId: me?.characterId ?? "",
       phase,
@@ -43,7 +55,7 @@ export function GameRoom({
           ? Object.values(state.players).find((p) => p.characterId === characterId)
           : undefined,
     };
-  }, [room, state, game.scenario, game.script, game.chat, game.send]);
+  }, [room, state, game.scenario, game.script, game.chat, game.send, preload.progress]);
 
   // 페이즈가 바뀌면 화면 맨 위로
   const phaseKey = `${state?.status}-${state?.phaseIndex}`;
@@ -85,21 +97,27 @@ export function GameRoom({
   }
 
   return (
-    <>
-      {hasNotes(ctx) ? (
-        <NotesDock ctx={ctx}>
+    <MediaProvider
+      state={state}
+      subscribe={game.onMediaCue}
+      onDone={(cueId) => game.send("media:done", { cueId })}
+    >
+      <TopBarExtra.Provider value={<SoundControl />}>
+        {hasNotes(ctx) ? (
+          <NotesDock ctx={ctx}>
+            <Screen ctx={ctx} onCopyLink={copyLink} />
+          </NotesDock>
+        ) : (
           <Screen ctx={ctx} onCopyLink={copyLink} />
-        </NotesDock>
-      ) : (
-        <Screen ctx={ctx} onCopyLink={copyLink} />
-      )}
-      {game.error && (
-        <p className="fixed inset-x-0 bottom-0 z-50 bg-[var(--accused-surface)] px-4 py-2 text-center text-sm text-[var(--destructive-text)]">
-          {game.error}
-        </p>
-      )}
-      <Toasts toasts={game.toasts} onDismiss={game.dismiss} />
-    </>
+        )}
+        {game.error && (
+          <p className="fixed inset-x-0 bottom-0 z-50 bg-[var(--accused-surface)] px-4 py-2 text-center text-sm text-[var(--destructive-text)]">
+            {game.error}
+          </p>
+        )}
+        <Toasts toasts={game.toasts} onDismiss={game.dismiss} />
+      </TopBarExtra.Provider>
+    </MediaProvider>
   );
 }
 

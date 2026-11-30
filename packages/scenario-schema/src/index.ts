@@ -1,3 +1,4 @@
+export * from "./assets.js";
 export { blackwoodManor } from "./blackwood-manor.js";
 export * from "./migrate.js";
 export * from "./public.js";

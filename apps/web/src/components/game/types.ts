@@ -1,5 +1,6 @@
 import type { ChatMessage, ServerMessages } from "@mm/game-protocol";
 import type { ClueCategory, PhaseKind, PublicScenario } from "@mm/scenario-schema";
+import type { PreloadProgress } from "@/lib/preload/scheduler";
 
 /** 서버 GameState를 toJSON()한 모양 (게임 서버 state.ts와 맞춘다) */
 export interface GameSnapshot {
@@ -46,6 +47,34 @@ export interface GameSnapshot {
     }
   >;
   result: string;
+  /** 공개 큐로 튼 배경음 채널. key가 비면 멈춘 상태 */
+  bgm?: MediaPlayInfo;
+  ambience?: MediaPlayInfo;
+  /** 페이즈 타이머를 멈춰 둔 영상. cueId가 비면 없음 */
+  hold?: MediaHoldInfo;
+}
+
+export interface MediaPlayInfo {
+  cueId: string;
+  assetId: string;
+  key: string;
+  loop: boolean;
+  volume: number;
+  fadeMs: number;
+  startedAt: number;
+}
+
+export interface MediaHoldInfo {
+  cueId: string;
+  assetId: string;
+  key: string;
+  posterKey: string;
+  volume: number;
+  display: string;
+  skippable: boolean;
+  durationSec: number;
+  startedAt: number;
+  doneCount: number;
 }
 
 export interface CharacterInfo {
@@ -152,6 +181,8 @@ export interface GameContext {
     type: K,
     payload: import("@mm/game-protocol").ClientMessages[K],
   ) => void;
+  /** 대기실에서 시작한 리소스 사전 캐싱 진행 상황 */
+  assets: PreloadProgress | null;
   character: (id: string) => CharacterInfo | undefined;
   playerOf: (characterId: string) => PlayerInfo | undefined;
 }

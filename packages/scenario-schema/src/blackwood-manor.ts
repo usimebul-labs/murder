@@ -5,7 +5,7 @@ import type { ScenarioInput } from "./schema.js";
  * 스키마의 모든 기능(장소 단서·인물 단서, 단계별 수집 개수, 조건부 자동 배포, 자동·판정단 목표, 결말 분기)을 한 번씩 쓴다.
  */
 export const blackwoodManor = {
-  schemaVersion: 5,
+  schemaVersion: 6,
   id: "blackwood-manor",
   meta: {
     title: "블랙우드 저택의 마지막 만찬",
@@ -1682,4 +1682,117 @@ export const blackwoodManor = {
       },
     },
   ],
+  media: {
+    assets: [
+      {
+        id: "theme",
+        kind: "audio",
+        key: "scenarios/blackwood-manor/audio/theme.mp3",
+        durationSec: 40.6,
+        loop: true,
+        volume: 0.6,
+        bytes: 244106,
+      },
+      {
+        id: "rain",
+        kind: "audio",
+        key: "scenarios/blackwood-manor/audio/rain.mp3",
+        durationSec: 30,
+        loop: true,
+        volume: 0.35,
+        bytes: 150357,
+      },
+      {
+        id: "clock",
+        kind: "audio",
+        key: "scenarios/blackwood-manor/audio/clock.mp3",
+        durationSec: 5,
+        bytes: 30477,
+      },
+      {
+        id: "sting",
+        kind: "audio",
+        key: "scenarios/blackwood-manor/audio/sting.mp3",
+        durationSec: 2.6,
+        bytes: 16214,
+      },
+      {
+        id: "reveal",
+        kind: "audio",
+        key: "scenarios/blackwood-manor/audio/reveal.mp3",
+        durationSec: 1.2,
+        volume: 0.7,
+        bytes: 7593,
+      },
+      {
+        id: "gavel",
+        kind: "audio",
+        key: "scenarios/blackwood-manor/audio/gavel.mp3",
+        durationSec: 2,
+        bytes: 12452,
+      },
+      {
+        id: "ending-justice",
+        kind: "audio",
+        key: "scenarios/blackwood-manor/audio/ending-justice.mp3",
+        durationSec: 30.5,
+        volume: 0.6,
+        bytes: 183450,
+      },
+      {
+        id: "opening",
+        kind: "video",
+        key: "scenarios/blackwood-manor/video/opening.mp4",
+        durationSec: 12,
+        posterKey: "scenarios/blackwood-manor/cover/cover.svg",
+        bytes: 246632,
+      },
+    ],
+    cues: [
+      { id: "lobby-theme", on: { kind: "lobby" }, action: { kind: "bgm", assetId: "theme" } },
+      {
+        id: "opening-film",
+        on: { kind: "phase-enter", phaseId: "opening" },
+        action: { kind: "video", assetId: "opening", display: "fullscreen", holdPhase: true },
+      },
+      {
+        id: "explore-rain",
+        on: { kind: "phase-enter", phaseId: "explore-1" },
+        action: { kind: "ambience", assetId: "rain", fadeMs: 3000 },
+      },
+      {
+        id: "statements-quiet",
+        on: { kind: "phase-enter", phaseId: "statements" },
+        action: { kind: "ambience-stop", fadeMs: 3000 },
+      },
+      ...(["discuss-1", "discuss-2", "discuss-3", "vote"] as const).map((phaseId) => ({
+        id: `${phaseId}-clock`,
+        on: { kind: "phase-remaining" as const, phaseId, sec: 30 },
+        action: { kind: "sfx" as const, assetId: "clock" },
+      })),
+      {
+        id: "glass-sting",
+        on: { kind: "clue-acquired", clueId: "ev-01" },
+        audience: "actor",
+        action: { kind: "sfx", assetId: "sting" },
+      },
+      {
+        id: "clue-reveal",
+        on: { kind: "clue-revealed" },
+        action: { kind: "sfx", assetId: "reveal" },
+        once: false,
+      },
+      { id: "verdict", on: { kind: "vote-revealed" }, action: { kind: "sfx", assetId: "gavel" } },
+      {
+        id: "verdict-silence",
+        on: { kind: "vote-revealed" },
+        action: { kind: "bgm-stop", fadeMs: 2000 },
+      },
+      {
+        id: "justice-theme",
+        on: { kind: "ending", endingId: "justice" },
+        action: { kind: "bgm", assetId: "ending-justice", fadeMs: 2000 },
+      },
+    ],
+  },
 } satisfies ScenarioInput;

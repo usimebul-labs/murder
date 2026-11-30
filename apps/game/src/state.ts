@@ -140,6 +140,42 @@ export const JuryItem = schema(
 );
 export type JuryItem = SchemaType<typeof JuryItem>;
 
+/** 지금 이어서 재생 중인 배경음 채널 (BGM·환경음). key가 비면 멈춘 상태 */
+export const MediaPlay = schema(
+  {
+    cueId: t.string().default(""),
+    assetId: t.string().default(""),
+    key: t.string().default(""),
+    loop: t.boolean().default(true),
+    volume: t.float32().default(1),
+    /** 교차 페이드 시간(ms) */
+    fadeMs: t.uint16().default(1500),
+    /** epoch ms. 늦게 들어온 사람은 이 시각 기준으로 이어서 듣는다 */
+    startedAt: t.float64().default(0),
+  },
+  "MediaPlay",
+);
+export type MediaPlay = SchemaType<typeof MediaPlay>;
+
+/** 페이즈 타이머를 멈춰 둔 영상 (오프닝 등). cueId가 비면 없음 */
+export const MediaHold = schema(
+  {
+    cueId: t.string().default(""),
+    assetId: t.string().default(""),
+    key: t.string().default(""),
+    posterKey: t.string().default(""),
+    volume: t.float32().default(1),
+    display: t.string().default("fullscreen"),
+    skippable: t.boolean().default(true),
+    durationSec: t.float32().default(0),
+    startedAt: t.float64().default(0),
+    /** 다 봤거나 건너뛴 참가자 수 */
+    doneCount: t.uint8().default(0),
+  },
+  "MediaHold",
+);
+export type MediaHold = SchemaType<typeof MediaHold>;
+
 export const GameState = schema(
   {
     status: t.string().default("lobby"),
@@ -180,6 +216,11 @@ export const GameState = schema(
     jury: t.map(JuryItem),
     /** 목표 결산부터 채워지는 결과 (GameResult JSON) */
     result: t.string().default(""),
+
+    /** 미디어: 공개 큐로 튼 배경음과 페이즈를 멈춘 영상 */
+    bgm: t.ref(MediaPlay).default(() => new MediaPlay()),
+    ambience: t.ref(MediaPlay).default(() => new MediaPlay()),
+    hold: t.ref(MediaHold).default(() => new MediaHold()),
   },
   "GameState",
 );

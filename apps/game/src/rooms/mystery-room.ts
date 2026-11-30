@@ -13,7 +13,15 @@ import {
   type RoomListing,
   type ServerMessages,
 } from "@mm/game-protocol";
-import { type Clue, type Phase, type Scenario, toPublicScenario } from "@mm/scenario-schema";
+import {
+  type Clue,
+  endingMediaAssets,
+  type MediaCue,
+  type Phase,
+  type Scenario,
+  toMediaAssetRef,
+  toPublicScenario,
+} from "@mm/scenario-schema";
 import { type AuthUser, verifyToken } from "../auth.js";
 import {
   BOT_ACTION_MS,
@@ -43,6 +51,7 @@ import {
   turnSequence,
 } from "../game-logic.js";
 import { josa } from "../josa.js";
+import { cueRecipients, cuesFor, type MediaEvent, onceKey, remainingCues } from "../media-cues.js";
 import { createPhaseActor } from "../phase-machine.js";
 import { createRoomCode } from "../room-code.js";
 import { loadScenario } from "../scenario-loader.js";
@@ -52,6 +61,8 @@ import {
   ClueState,
   GameState,
   JuryItem,
+  MediaHold,
+  MediaPlay,
   PhaseInfo,
   Player,
   WhisperInfo,
@@ -68,6 +79,8 @@ const MAX_CHAT_LOG = 1000;
 /** 탐색 한 차례의 제한 시간 (페이즈 시간을 차례 수로 나눠 이 범위로 자른다) */
 const TURN_SEC_MIN = 15;
 const TURN_SEC_MAX = 45;
+/** 페이즈를 멈춘 영상: 영상 길이보다 이만큼 더 기다린다 (늦게 받은 사람) */
+const HOLD_GRACE_SEC = 3;
 
 export class MysteryRoom extends Room<{ state: GameState; client: MysteryClient }> {
   private scenario!: Scenario;
@@ -100,6 +113,13 @@ export class MysteryRoom extends Room<{ state: GameState; client: MysteryClient 
   private whisperTimers = new Map<string, Timer[]>();
   /** 밀담 id → 지금 그 밀담 정보를 볼 수 있는 인물 id */
   private whisperViewers = new Map<string, Set<string>>();
+  /** 한 번만 실행하는 미디어 큐 중 이미 실행한 것 (onceKey) */
+  private firedCues = new Set<string>();
+  /** 페이즈 남은 시간 큐 타이머 */
+  private cueTimers: Timer[] = [];
+  /** 페이즈를 멈춘 영상: 끝까지 기다리는 타이머와 다 본 참가자 */
+  private holdTimer?: Timer;
+  private holdDone = new Set<string>();
 
   static async onAuth(token: string, _options: unknown, _context: AuthContext) {
     return verifyToken(token);
@@ -163,6 +183,7 @@ export class MysteryRoom extends Room<{ state: GameState; client: MysteryClient 
       status: "waiting",
       test: !!options.preview,
     };
+    this.fireMedia({ kind: "lobby" });
     await this.setMatchmaking({
       metadata: { ...this.listing, scenarioTitle: meta.title, preview: !!options.preview },
       private: options.visibility === "private",
@@ -441,6 +462,7 @@ export class MysteryRoom extends Room<{ state: GameState; client: MysteryClient 
       this.announce(
         `${josa(this.characterName(player.characterId), "이/가")} 단서를 공개했습니다 — ${card.code} · ${entry.title}`,
       );
+      this.fireMedia({ kind: "clue-revealed", clueId });
       this.distribute();
     });
 
@@ -492,6 +514,14 @@ export class MysteryRoom extends Room<{ state: GameState; client: MysteryClient 
       }
       this.castJury(player.characterId, `${characterId}:${objectiveId}`, !!achieved);
       this.computeResult();
+    });
+
+    this.handle("media:done", (client, { cueId }) => {
+      if (!this.state.hold.cueId || this.state.hold.cueId !== cueId) return;
+      this.holdDone.add(client.sessionId);
+      this.state.hold.doneCount = this.holdDone.size;
+      const watching = [...this.state.players].filter(([, p]) => p.connected && !p.isBot);
+      if (watching.every(([sessionId]) => this.holdDone.has(sessionId))) this.releaseHold();
     });
 
     this.handle("voice:token", async (client, _msg, player) => {
@@ -554,6 +584,7 @@ export class MysteryRoom extends Room<{ state: GameState; client: MysteryClient 
   private onExitPhase() {
     const phase = this.currentPhase();
     if (phase?.kind === "character-select") this.finishCasting();
+    if (phase) this.fireMedia({ kind: "phase-exit", phaseId: phase.id });
   }
 
   private syncPhase() {
@@ -575,6 +606,43 @@ export class MysteryRoom extends Room<{ state: GameState; client: MysteryClient 
     for (const p of this.state.players.values()) p.done = p.isBot;
     this.state.turnCharacterId = "";
     this.state.speakerCharacterId = "";
+    this.state.phaseEndsAt = 0;
+
+    this.announce(`${josa(phase.title, "을/를")} 시작합니다`);
+    this.distribute();
+
+    switch (phase.kind) {
+      case "vote":
+        this.votes.clear();
+        this.state.voteRound = 1;
+        this.state.runoffCandidates.clear();
+        this.state.accusedCharacterId = "";
+        for (const p of this.state.players.values()) p.hasVoted = false;
+        break;
+      case "objectives-review":
+        this.openJury();
+        this.computeResult();
+        break;
+      case "ending":
+        this.computeResult(true);
+        break;
+    }
+
+    // 오프닝 영상처럼 페이즈를 멈추는 영상이 있으면 다 보거나 끝날 때까지 타이머를 미룬다
+    const held = this.startHold(phase);
+    this.fireMedia({ kind: "phase-enter", phaseId: phase.id });
+    if (phase.kind === "ending") this.fireMedia({ kind: "ending", endingId: this.state.endingId });
+    if (!held) this.startPhaseClock(phase);
+
+    this.broadcast("phase:changed", {
+      phaseId: phase.id,
+      kind: phase.kind,
+      endsAt: this.state.phaseEndsAt || null,
+    });
+  }
+
+  /** 페이즈 타이머와 진행(탐색 차례, 진술 순서, 봇)을 시작한다 */
+  private startPhaseClock(phase: Phase) {
     this.state.phaseEndsAt = phase.durationSec > 0 ? Date.now() + phase.durationSec * 1000 : 0;
     if (phase.durationSec > 0) {
       this.phaseTimer = this.clock.setTimeout(
@@ -582,9 +650,9 @@ export class MysteryRoom extends Room<{ state: GameState; client: MysteryClient 
         phase.durationSec * 1000,
       );
     }
-
-    this.announce(`${josa(phase.title, "을/를")} 시작합니다`);
-    this.distribute();
+    for (const { cue, delayMs } of remainingCues(this.scenario, phase.id, phase.durationSec)) {
+      this.cueTimers.push(this.clock.setTimeout(() => this.runCue(cue, []), delayMs));
+    }
 
     switch (phase.kind) {
       case "investigation":
@@ -594,28 +662,12 @@ export class MysteryRoom extends Room<{ state: GameState; client: MysteryClient 
         this.startStatements(phase);
         break;
       case "vote":
-        this.votes.clear();
-        this.state.voteRound = 1;
-        this.state.runoffCandidates.clear();
-        this.state.accusedCharacterId = "";
-        for (const p of this.state.players.values()) p.hasVoted = false;
         this.scheduleBots(() => this.botsVote());
         break;
       case "objectives-review":
-        this.openJury();
-        this.computeResult();
         this.scheduleBots(() => this.botsJudge());
         break;
-      case "ending":
-        this.computeResult(true);
-        break;
     }
-
-    this.broadcast("phase:changed", {
-      phaseId: phase.id,
-      kind: phase.kind,
-      endsAt: this.state.phaseEndsAt || null,
-    });
   }
 
   private onPhaseTimeout() {
@@ -642,6 +694,131 @@ export class MysteryRoom extends Room<{ state: GameState; client: MysteryClient 
     this.speakerTimer?.clear();
     this.botTimer?.clear();
     this.phaseTimer = this.turnTimer = this.speakerTimer = this.botTimer = undefined;
+    for (const timer of this.cueTimers) timer.clear();
+    this.cueTimers = [];
+    this.clearHold();
+  }
+
+  /* ───────── 미디어 큐 ───────── */
+
+  /** 일어난 일에 맞는 큐를 실행한다. actors = 그 일을 일으킨 인물 */
+  private fireMedia(event: MediaEvent, actors: string[] = []) {
+    for (const cue of cuesFor(this.scenario, event, this.mediaFacts())) {
+      if (cue.action.kind === "video" && cue.action.holdPhase) continue; // startHold가 맡는다
+      this.runCue(cue, actors);
+    }
+  }
+
+  private mediaFacts(): GameFacts {
+    const accused = this.state.accusedCharacterId;
+    return { ...this.facts(), accusedId: accused && accused !== "none" ? accused : null };
+  }
+
+  private mediaAsset(assetId: string) {
+    return this.scenario.media.assets.find((a) => a.id === assetId);
+  }
+
+  private runCue(cue: MediaCue, actors: string[]) {
+    const action = cue.action;
+    // 배경음은 상태로 동기화한다 (모두에게, 재접속해도 이어서)
+    if (action.kind === "bgm" || action.kind === "ambience" || action.kind.endsWith("-stop")) {
+      if (cue.once && this.firedCues.has(onceKey(cue))) return;
+      this.firedCues.add(onceKey(cue));
+      const channel = action.kind.startsWith("bgm") ? "bgm" : "ambience";
+      const asset = "assetId" in action ? this.mediaAsset(action.assetId) : undefined;
+      this.state[channel] = new MediaPlay({
+        cueId: cue.id,
+        assetId: asset?.id ?? "",
+        key: asset?.key ?? "",
+        loop: asset?.loop ?? true,
+        volume: asset?.volume ?? 1,
+        fadeMs: "fadeMs" in action ? (action.fadeMs ?? 1500) : 1500,
+        startedAt: Date.now(),
+      });
+      return;
+    }
+    if (action.kind !== "sfx" && action.kind !== "video") return;
+    const asset = this.mediaAsset(action.assetId);
+    if (!asset) return;
+    const message =
+      action.kind === "sfx"
+        ? {
+            cueId: cue.id,
+            kind: "sfx" as const,
+            asset: toMediaAssetRef(asset),
+            startedAt: Date.now(),
+          }
+        : {
+            cueId: cue.id,
+            kind: "video" as const,
+            asset: toMediaAssetRef(asset),
+            display: action.display,
+            skippable: action.skippable,
+            startedAt: Date.now(),
+          };
+    const recipients = cueRecipients(cue, actors);
+    if (recipients === "all") {
+      if (cue.once && this.firedCues.has(onceKey(cue))) return;
+      this.firedCues.add(onceKey(cue));
+      for (const client of this.clients) this.sendTo(client, "media:cue", message);
+      return;
+    }
+    for (const characterId of recipients) {
+      const key = onceKey(cue, characterId);
+      if (cue.once && this.firedCues.has(key)) continue;
+      const client = this.clientByCharacter(characterId);
+      if (!client) continue;
+      this.firedCues.add(key);
+      this.sendTo(client, "media:cue", message);
+    }
+  }
+
+  /** 페이즈를 멈추는 영상을 건다. 걸었으면 true */
+  private startHold(phase: Phase): boolean {
+    const cue = cuesFor(
+      this.scenario,
+      { kind: "phase-enter", phaseId: phase.id },
+      this.mediaFacts(),
+    ).find(
+      (c) => c.action.kind === "video" && c.action.holdPhase && !this.firedCues.has(onceKey(c)),
+    );
+    if (cue?.action.kind !== "video") return false;
+    const asset = this.mediaAsset(cue.action.assetId);
+    if (!asset?.durationSec) return false;
+    if (cue.once) this.firedCues.add(onceKey(cue));
+    this.holdDone.clear();
+    this.state.hold = new MediaHold({
+      cueId: cue.id,
+      assetId: asset.id,
+      key: asset.key,
+      posterKey: asset.posterKey ?? "",
+      volume: asset.volume,
+      display: cue.action.display,
+      skippable: cue.action.skippable,
+      durationSec: asset.durationSec,
+      startedAt: Date.now(),
+    });
+    // 늦게 받는 사람을 위해 조금 더 기다린다
+    this.holdTimer = this.clock.setTimeout(
+      () => this.releaseHold(),
+      (asset.durationSec + HOLD_GRACE_SEC) * 1000,
+    );
+    return true;
+  }
+
+  /** 멈춘 영상이 끝났다: 페이즈 타이머를 시작한다 */
+  private releaseHold() {
+    if (!this.state.hold.cueId) return;
+    this.clearHold();
+    const phase = this.currentPhase();
+    if (phase) this.startPhaseClock(phase);
+  }
+
+  private clearHold() {
+    this.holdTimer?.clear();
+    this.holdTimer = undefined;
+    this.holdDone.clear();
+    if (this.state.hold.cueId) this.state.hold = new MediaHold();
   }
 
   /* ───────── 캐릭터 배정 ───────── */
@@ -780,9 +957,13 @@ export class MysteryRoom extends Room<{ state: GameState; client: MysteryClient 
     card.holderId = characterId;
     const entry = this.clueState(clue.id);
     const client = this.clientByCharacter(characterId);
-    if (!client) return;
-    client.view?.add(entry);
-    this.sendTo(client, "clue:acquired", { clue: toClueView(clue), from });
+    if (client) {
+      client.view?.add(entry);
+      this.sendTo(client, "clue:acquired", { clue: toClueView(clue), from });
+    }
+    this.fireMedia({ kind: from === "given" ? "clue-handed" : "clue-acquired", clueId: clue.id }, [
+      characterId,
+    ]);
   }
 
   /**
@@ -806,6 +987,7 @@ export class MysteryRoom extends Room<{ state: GameState; client: MysteryClient 
             this.sendTo(c, "clue:acquired", { clue: toClueView(clue), from: "public" });
           }
           this.announce(`공통 자료가 공개되었습니다 — ${clue.code} · ${clue.title}`);
+          this.fireMedia({ kind: "clue-revealed", clueId: clue.id });
           changed = true;
         } else if (this.castingDone) {
           for (const characterId of this.assignedCharacterIds()) {
@@ -998,6 +1180,11 @@ export class MysteryRoom extends Room<{ state: GameState; client: MysteryClient 
     }
     const accused = top.length === 1 ? top[0] : null;
     this.state.accusedCharacterId = accused ?? "none";
+    this.fireMedia({ kind: "vote-revealed" });
+    // 결말이 정해졌으니 그 결말의 미디어를 미리 받게 한다 (다른 결말의 미디어는 보내지 않는다)
+    const ending = pickEnding(this.scenario, this.mediaFacts());
+    const assets = endingMediaAssets(this.scenario, ending.id);
+    if (assets.length > 0) this.broadcast("media:prefetch", { assets });
     this.announce(
       timedOut ? "투표 시간이 끝났습니다. 개표합니다" : "모든 표가 모였습니다. 개표합니다",
     );
@@ -1158,6 +1345,7 @@ export class MysteryRoom extends Room<{ state: GameState; client: MysteryClient 
           ? `${josa(name, "이/가")} 수락해 밀담이 열렸습니다. 여기서 나눈 대화는 참여자에게만 보입니다`
           : `${josa(name, "이/가")} 밀담에 들어왔습니다`,
       );
+      if (started) this.fireMedia({ kind: "whisper-start" }, [...whisper.members]);
       if (started && whisper.endsAt > 0) {
         this.addWhisperTimer(
           whisper.id,

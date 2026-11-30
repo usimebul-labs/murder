@@ -40,6 +40,8 @@ export function useGame(scenarioVersionId: string, initialRoomId?: string) {
   const roomRef = useRef<Room | null>(null);
   const stateRef = useRef<GameSnapshot | null>(null);
   const toastId = useRef(0);
+  const mediaListeners = useRef(new Set<(m: ServerMessages["media:cue"]) => void>());
+  const prefetchListeners = useRef(new Set<(m: ServerMessages["media:prefetch"]) => void>());
 
   const toast = useCallback((t: Omit<Toast, "id">) => {
     const id = ++toastId.current;
@@ -83,6 +85,12 @@ export function useGame(scenarioVersionId: string, initialRoomId?: string) {
             title: "밀담 초대가 왔습니다",
             desc: `${from?.name ?? "누군가"} · 대화창에서 수락하거나 거절하십시오`,
           });
+        },
+        "media:cue": (m: ServerMessages["media:cue"]) => {
+          for (const fn of mediaListeners.current) fn(m);
+        },
+        "media:prefetch": (m: ServerMessages["media:prefetch"]) => {
+          for (const fn of prefetchListeners.current) fn(m);
         },
         error: (m: ServerMessages["error"]) => toast({ tone: "error", title: m.message }),
       };
@@ -182,7 +190,24 @@ export function useGame(scenarioVersionId: string, initialRoomId?: string) {
     [],
   );
 
+  /** 효과음·영상 큐 구독. 해제 함수를 돌려준다 */
+  const onMediaCue = useCallback((fn: (m: ServerMessages["media:cue"]) => void) => {
+    mediaListeners.current.add(fn);
+    return () => {
+      mediaListeners.current.delete(fn);
+    };
+  }, []);
+  /** 결말 미디어처럼 곧 쓸 리소스를 미리 받으라는 신호 구독 */
+  const onMediaPrefetch = useCallback((fn: (m: ServerMessages["media:prefetch"]) => void) => {
+    prefetchListeners.current.add(fn);
+    return () => {
+      prefetchListeners.current.delete(fn);
+    };
+  }, []);
+
   return {
+    onMediaCue,
+    onMediaPrefetch,
     room,
     state,
     scenario,
