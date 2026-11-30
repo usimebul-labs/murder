@@ -20,6 +20,17 @@
 3. 게임 서버는 방을 만들 때 `scenario_versions`만 읽고 `migrateScenario()` → `validateScenario()`를 거친다.
 4. 스키마를 바꾸면 `SCHEMA_VERSION`을 올리고 `migrate.ts`에 변환을 추가한다.
 
+## 리소스 사전 캐싱·미디어
+
+설계 문서: https://claude.ai/artifact/7RaxnRg8ZeNah9whsaMXFt
+
+- 시나리오 `media`(v6) = 에셋 목록 + 큐(트리거 → 동작, 조건·대상). 판정은 게임 서버(`media-cues.ts`)가 한다.
+  - BGM·환경음·페이즈를 멈추는 영상은 상태(`bgm`, `ambience`, `hold`)로, 효과음·영상은 받을 사람에게만 `media:cue`로 보낸다.
+  - 페이즈를 멈추는 영상: 전원이 `media:done`을 보내거나 영상 길이가 지나면 페이즈 타이머가 시작된다.
+- 사전 캐싱: `collectPublicAssets(공개 시나리오)` → 웹 `lib/preload`가 대기실에서 Cache API(`mm-assets-v1-<버전 id>`)에 넣고,
+  `public/sw.js`가 `/scenarios/**` 요청을 캐시에서 응답한다(Range 포함).
+  단서 이미지, 특정 단서·인물·결말에 묶인 미디어는 미리 받지 않는다. 결말 미디어는 결말이 정해지면 `media:prefetch`로 받는다.
+
 ## 결제
 
 상품(products) → 주문(orders) → 결제(payments) → 이용권(entitlements). 게임·스튜디오는 이용권만 본다.
