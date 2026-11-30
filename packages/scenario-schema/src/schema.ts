@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 /** 시나리오 JSON 형식의 버전. 형식이 바뀌면 올리고 migrate.ts에 변환을 추가한다. */
-export const SCHEMA_VERSION = 5 as const;
+export const SCHEMA_VERSION = 6 as const;
 
 const id = z
   .string()
@@ -323,6 +323,106 @@ export const ScoringSchema = z.object({
   culpritVotePoints: z.number().int().min(0).max(10).default(1),
 });
 
+/* ───────────── 미디어: 오디오·영상 에셋과 재생 큐 (사건마다 언제 무엇을 틀지 정한다) ───────────── */
+
+export const MediaAssetSchema = z.object({
+  id,
+  kind: z.enum(["audio", "video"]),
+  /** 저장소 키 (이미지 키와 같은 규칙) */
+  key: z.string().min(1),
+  /** 길이(초). 페이즈를 붙잡는 영상(holdPhase)은 반드시 적는다 */
+  durationSec: z
+    .number()
+    .min(0)
+    .max(60 * 60)
+    .optional(),
+  /** 끝나면 처음부터 다시 (BGM·환경음) */
+  loop: z.boolean().default(false),
+  /** 0~1 */
+  volume: z.number().min(0).max(1).default(1),
+  /** 영상 첫 화면 이미지 */
+  posterKey: z.string().optional(),
+  /** 파일 크기(바이트). 알면 사전 캐싱의 용량 예산·진행률에 쓴다 */
+  bytes: z.number().int().min(0).optional(),
+  /**
+   * auto = 큐를 보고 판정한다: 공개 트리거에만 쓰이면 대기실에서 미리 받고, 특정 단서·결말에 묶이면 필요할 때 받는다
+   * lazy = 항상 필요할 때 받는다
+   */
+  preload: z.enum(["auto", "lazy"]).default("auto"),
+});
+
+/** 큐가 실행되는 시점 */
+export const MediaTriggerSchema = z.discriminatedUnion("kind", [
+  /** 대기실에 들어왔을 때 */
+  z.object({ kind: z.literal("lobby") }),
+  z.object({ kind: z.literal("phase-enter"), phaseId: id }),
+  z.object({ kind: z.literal("phase-exit"), phaseId: id }),
+  /** 페이즈 타이머가 sec초 남았을 때 */
+  z.object({
+    kind: z.literal("phase-remaining"),
+    phaseId: id,
+    sec: z.number().int().min(1),
+  }),
+  /** 단서를 수집·지급받았을 때. clueId가 없으면 아무 단서 */
+  z.object({ kind: z.literal("clue-acquired"), clueId: id.optional() }),
+  /** 단서가 모두에게 공개되었을 때 (공통 자료·토론 공개) */
+  z.object({ kind: z.literal("clue-revealed"), clueId: id.optional() }),
+  /** 단서를 건넸을 때 (actor = 받은 사람) */
+  z.object({ kind: z.literal("clue-handed"), clueId: id.optional() }),
+  /** 밀담이 시작되었을 때 (actor = 밀담 참가자) */
+  z.object({ kind: z.literal("whisper-start") }),
+  /** 투표 결과가 공개되었을 때 */
+  z.object({ kind: z.literal("vote-revealed") }),
+  /** 이 결말로 끝났을 때 */
+  z.object({ kind: z.literal("ending"), endingId: id }),
+]);
+
+const fadeMs = z.number().int().min(0).max(10_000).optional();
+
+/** 큐가 하는 일 */
+export const MediaActionSchema = z.discriminatedUnion("kind", [
+  /** 배경음악. 채널 하나, 바뀔 때 교차 페이드 */
+  z.object({ kind: z.literal("bgm"), assetId: id, fadeMs }),
+  /** BGM 아래 깔리는 환경음 (빗소리, 시계) */
+  z.object({ kind: z.literal("ambience"), assetId: id, fadeMs }),
+  z.object({ kind: z.literal("bgm-stop"), fadeMs }),
+  z.object({ kind: z.literal("ambience-stop"), fadeMs }),
+  /** 효과음. 겹쳐 재생 */
+  z.object({ kind: z.literal("sfx"), assetId: id }),
+  /** 영상. 재생 중에는 BGM을 줄인다 */
+  z.object({
+    kind: z.literal("video"),
+    assetId: id,
+    display: z.enum(["fullscreen", "panel"]).default("fullscreen"),
+    skippable: z.boolean().default(true),
+    /** 켜면 영상이 끝날 때까지 페이즈 타이머를 멈춘다 (전원이 보거나 건너뛰면 바로 시작) */
+    holdPhase: z.boolean().default(false),
+  }),
+]);
+
+/** 큐를 받는 사람. actor = 트리거를 일으킨 사람 (단서를 얻은 사람 등) */
+export const MediaAudienceSchema = z.union([
+  z.literal("all"),
+  z.literal("actor"),
+  z.object({ characterIds: z.array(id).min(1) }),
+]);
+
+export const MediaCueSchema = z.object({
+  id,
+  on: MediaTriggerSchema,
+  /** 추가 조건 (단서 해금·결말과 같은 문법) */
+  when: ConditionSchema.optional(),
+  audience: MediaAudienceSchema.default("all"),
+  action: MediaActionSchema,
+  /** 한 게임에서 한 번만 실행 */
+  once: z.boolean().default(true),
+});
+
+export const MediaSchema = z.object({
+  assets: z.array(MediaAssetSchema).max(200).default([]),
+  cues: z.array(MediaCueSchema).max(500).default([]),
+});
+
 /* ───────────── 시나리오 ───────────── */
 
 export const ScenarioSchema = z.object({
@@ -345,6 +445,7 @@ export const ScenarioSchema = z.object({
   scoring: ScoringSchema.default({ culpritVotePoints: 1 }),
   solution: SolutionSchema.optional(),
   endings: z.array(EndingSchema).min(1).max(20),
+  media: MediaSchema.default({ assets: [], cues: [] }),
 });
 
 export type ScenarioMeta = z.infer<typeof ScenarioMetaSchema>;
@@ -363,6 +464,12 @@ export type Phase = z.infer<typeof PhaseSchema>;
 export type PhaseKind = Phase["kind"];
 export type Solution = z.infer<typeof SolutionSchema>;
 export type Ending = z.infer<typeof EndingSchema>;
+export type MediaAsset = z.infer<typeof MediaAssetSchema>;
+export type MediaTrigger = z.infer<typeof MediaTriggerSchema>;
+export type MediaAction = z.infer<typeof MediaActionSchema>;
+export type MediaAudience = z.infer<typeof MediaAudienceSchema>;
+export type MediaCue = z.infer<typeof MediaCueSchema>;
+export type Media = z.infer<typeof MediaSchema>;
 export type Scenario = z.infer<typeof ScenarioSchema>;
 /** 스키마 파싱 전 입력 형태 (기본값이 채워지기 전) */
 export type ScenarioInput = z.input<typeof ScenarioSchema>;

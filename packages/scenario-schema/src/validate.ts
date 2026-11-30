@@ -195,11 +195,92 @@ function checkRules(s: Scenario): ScenarioIssue[] {
     });
   }
 
+  checkMedia(s, { characterIds, clueIds, add });
+
   const cycle = findUnlockCycle(s);
   if (cycle) add("clues", `단서 해금 조건이 순환합니다: ${cycle.join(" → ")}`);
 
   return issues;
 }
+
+function checkMedia(
+  s: Scenario,
+  ctx: {
+    characterIds: Set<string>;
+    clueIds: Set<string>;
+    add: (path: string, message: string) => void;
+  },
+) {
+  const { add } = ctx;
+  const assets = new Map<string, Scenario["media"]["assets"][number]>();
+  s.media.assets.forEach((a, i) => {
+    if (assets.has(a.id)) add(`media.assets.${i}`, `id가 중복되었습니다: ${a.id}`);
+    assets.set(a.id, a);
+  });
+  const cueIds = new Set<string>();
+  const phaseIds = new Set(s.phases.map((p) => p.id));
+  const endingIds = new Set(s.endings.map((e) => e.id));
+
+  s.media.cues.forEach((cue, i) => {
+    const path = `media.cues.${i}`;
+    if (cueIds.has(cue.id)) add(path, `id가 중복되었습니다: ${cue.id}`);
+    cueIds.add(cue.id);
+
+    const on = cue.on;
+    if ("phaseId" in on && !phaseIds.has(on.phaseId))
+      add(`${path}.on`, `없는 페이즈를 참조합니다: ${on.phaseId}`);
+    if ("clueId" in on && on.clueId && !ctx.clueIds.has(on.clueId))
+      add(`${path}.on`, `없는 단서를 참조합니다: ${on.clueId}`);
+    if (on.kind === "ending" && !endingIds.has(on.endingId))
+      add(`${path}.on`, `없는 결말을 참조합니다: ${on.endingId}`);
+    if (on.kind === "phase-remaining") {
+      const phase = s.phases.find((p) => p.id === on.phaseId);
+      if (phase && (phase.durationSec === 0 || on.sec >= phase.durationSec))
+        add(
+          `${path}.on.sec`,
+          "페이즈 시간보다 짧아야 합니다 (시간 제한 없는 페이즈에는 쓸 수 없습니다)",
+        );
+    }
+    if (typeof cue.audience === "object")
+      for (const cid of cue.audience.characterIds)
+        if (!ctx.characterIds.has(cid)) add(`${path}.audience`, `없는 캐릭터를 참조합니다: ${cid}`);
+    if (cue.audience === "actor" && !ACTOR_TRIGGERS.has(on.kind))
+      add(`${path}.audience`, "이 트리거에는 트리거를 일으킨 사람(actor)이 없습니다");
+
+    const action = cue.action;
+    if (action.kind === "bgm-stop" || action.kind === "ambience-stop") {
+      if (cue.audience !== "all") add(`${path}.audience`, "배경음은 모두에게만 틀 수 있습니다");
+      return;
+    }
+    const asset = assets.get(action.assetId);
+    if (!asset) {
+      add(`${path}.action.assetId`, `없는 미디어를 참조합니다: ${action.assetId}`);
+      return;
+    }
+    const wantKind = action.kind === "video" ? "video" : "audio";
+    if (asset.kind !== wantKind)
+      add(
+        `${path}.action`,
+        `${action.kind}에는 ${wantKind === "video" ? "영상" : "오디오"}만 쓸 수 있습니다`,
+      );
+    if ((action.kind === "bgm" || action.kind === "ambience") && cue.audience !== "all")
+      add(`${path}.audience`, "배경음은 모두에게만 틀 수 있습니다");
+    if (action.kind === "video" && action.holdPhase) {
+      if (!asset.durationSec)
+        add(`${path}.action`, "페이즈를 멈추는 영상은 길이(durationSec)가 필요합니다");
+      if (on.kind !== "phase-enter")
+        add(
+          `${path}.action.holdPhase`,
+          "페이즈를 멈추는 영상은 페이즈 시작(phase-enter)에만 쓸 수 있습니다",
+        );
+      if (cue.audience !== "all")
+        add(`${path}.audience`, "페이즈를 멈추는 영상은 모두에게 보여야 합니다");
+    }
+  });
+}
+
+/** 트리거를 일으킨 사람이 있는 트리거 (audience: "actor"를 쓸 수 있다) */
+const ACTOR_TRIGGERS = new Set(["clue-acquired", "clue-handed", "whisper-start"]);
 
 function findUnlockCycle(s: Scenario): string[] | null {
   const deps = new Map(s.clues.map((c) => [c.id, clueDeps(c)]));

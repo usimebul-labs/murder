@@ -6,6 +6,7 @@ const migrations: Record<number, (raw: Record<string, unknown>) => Record<string
   2: migrateV2toV3,
   3: migrateV3toV4,
   4: migrateV4toV5,
+  5: migrateV5toV6,
 };
 
 type Raw = Record<string, unknown>;
@@ -172,6 +173,19 @@ function migrateV4toV5(raw: Raw): Raw {
         ? { ...c, characterId: first }
         : c;
     }),
+  };
+}
+
+/**
+ * v5 → v6
+ * - 오디오·영상 에셋과 재생 큐(media)를 추가한다. 기존 시나리오는 빈 목록으로 시작한다.
+ */
+function migrateV5toV6(raw: Raw): Raw {
+  const media = (raw.media ?? {}) as Raw;
+  return {
+    ...raw,
+    schemaVersion: 6,
+    media: { assets: arr(media.assets), cues: arr(media.cues) },
   };
 }
 
